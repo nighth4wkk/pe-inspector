@@ -1,0 +1,12 @@
+.env
+.env.*
+!.env.example
+.venv/
+__pycache__/
+*.pyc
+*.o
+vendor/pe-parser/parser
+output.json
+/report.json
+*.exe
+*.dll

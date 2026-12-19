@@ -1,0 +1,485 @@
+--- a/include/reader.h
++++ b/include/reader.h
+@@ -2,14 +2,20 @@
+ #include <stdint.h>
+ #include <stddef.h>
+ 
+-static inline uint16_t u16_read(const unsigned char* buf, size_t offset) {
+-	return ((uint16_t)buf[offset] | ((uint16_t)buf[offset+1] << 8));
++void pe_bounds(size_t offset, size_t length);
++const char *pe_string(const unsigned char *buf, size_t offset);
++void pe_fail(const char *message);
++
++static inline uint16_t u16_read(const unsigned char *b, size_t o) {
++    pe_bounds(o, 2);
++    return (uint16_t)b[o] | ((uint16_t)b[o+1] << 8);
+ }
+-
+-static inline uint32_t u32_read(const unsigned char* buf, size_t offset) {
+-	return ((uint32_t)buf[offset] | ((uint32_t)buf[offset+1] << 8) | ((uint32_t)buf[offset+2] << 16) | ((uint32_t)buf[offset+3] << 24));
++static inline uint32_t u32_read(const unsigned char *b, size_t o) {
++    pe_bounds(o, 4);
++    return (uint32_t)b[o] | ((uint32_t)b[o+1] << 8) |
++           ((uint32_t)b[o+2] << 16) | ((uint32_t)b[o+3] << 24);
+ }
+-
+-static inline uint64_t u64_read(const unsigned char* buf, size_t offset) {
+-	return ((uint64_t)buf[offset] | ((uint64_t)buf[offset+1] << 8) | ((uint64_t)buf[offset+2] << 16) | ((uint64_t)buf[offset+3] << 24) | ((uint64_t)buf[offset+4] << 32) | ((uint64_t)buf[offset+5] << 40) | ((uint64_t)buf[offset+6] << 48) | ((uint64_t)buf[offset+7] << 56));
++static inline uint64_t u64_read(const unsigned char *b, size_t o) {
++    pe_bounds(o, 8);
++    return (uint64_t)u32_read(b,o) | ((uint64_t)u32_read(b,o+4) << 32);
+ }
+--- a/src/data_directories.c
++++ b/src/data_directories.c
+@@ -1,109 +1,80 @@
++#include <stdlib.h>
++#include <string.h>
++#include <stdio.h>
+ #include "pe.h"
++#include "reader.h"
+ #include "data_directories.h"
+-#include "headers.h"
+-#include "reader.h"
+-#include "json.h"
+ 
+-uint32_t rva_to_raw(uint32_t rva) {
+-    if (rva == 0) {
+-        return 0;
+-    }
+-    for (size_t i = 0; i < sections.count; ++i) {
+-        Section* s = &sections.SectionsList[i];
+-        if (rva >= s->r_virtual_address && rva <= s->r_virtual_address + s->virtual_size) {
+-            return rva - s->r_virtual_address + s->pointer_to_raw;
++/* Only map bytes physically present in a section, never zero-filled virtual tails. */
++static size_t rva_to_raw(uint32_t rva, size_t length) {
++    if (!rva) pe_fail("null RVA");
++    for (size_t i=0; i<sections.count; i++) {
++        Section *s = &sections.SectionsList[i];
++        if (rva >= s->r_virtual_address) {
++            uint64_t delta = (uint64_t)rva - s->r_virtual_address;
++            if (delta < s->raw_size && length <= s->raw_size - delta) {
++                uint64_t raw = (uint64_t)s->pointer_to_raw + delta;
++                pe_bounds((size_t)raw, length);
++                return (size_t)raw;
++            }
+         }
+     }
++    pe_fail("unmapped RVA");
+     return 0;
+ }
+-
+-void find_for_table_entry(const unsigned char* buf) {
+-    uint32_t export_raw = rva_to_raw(DataDirs.export_rva);
+-    if (export_raw != 0) { // Export Table
+-        printf("\n[+] Export table found at 0x%X\n", export_raw);
+-        uint32_t addr_of_names_rva = u32_read(buf, export_raw + 32);
+-        uint32_t num_of_names = u32_read(buf, export_raw + 24);
+-        uint32_t names_raw = rva_to_raw(addr_of_names_rva);
+-
+-        if (names_raw != 0) {
+-            printf("Exported functions:\n");
+-            for (uint32_t i = 0; i < num_of_names; ++i) {
+-                uint32_t name_rva = u32_read(buf, names_raw + 4*i);
+-                uint32_t name_raw = rva_to_raw(name_rva);
+-                
+-                if (name_raw != 0) {
+-                    Exports.names[i] = (char*)(buf + name_raw);
+-                    Exports.rva[i] = u32_read(buf, names_raw + 4*i);
+-                    Exports.count += 1;
+-                    printf("\t[%d] %s\n", i, (buf + name_raw));
+-                }
++static uint32_t rva_add(uint32_t rva, uint64_t amount) {
++    if (amount > UINT32_MAX - rva) pe_fail("RVA overflow");
++    return rva + (uint32_t)amount;
++}
++static const char *rva_string(const unsigned char *buf, uint32_t rva, size_t skip) {
++    size_t raw = rva_to_raw(rva, skip + 1);
++    return pe_string(buf, raw + skip);
++}
++void find_for_table_entry(const unsigned char *buf) {
++    if (DataDirs.export_rva) {
++        size_t raw = rva_to_raw(DataDirs.export_rva, 40);
++        uint32_t functions = u32_read(buf, raw+20), names = u32_read(buf, raw+24);
++        uint32_t eat = u32_read(buf, raw+28), name_table = u32_read(buf, raw+32);
++        uint32_t ord_table = u32_read(buf, raw+36);
++        if (names > 64) pe_fail("more than 64 named exports (parser limit)");
++        for (uint32_t i=0; i<names; i++) {
++            uint32_t name_rva = u32_read(buf, rva_to_raw(rva_add(name_table, 4ULL*i),4));
++            uint16_t ordinal = u16_read(buf, rva_to_raw(rva_add(ord_table,2ULL*i),2));
++            if (ordinal >= functions) pe_fail("export ordinal outside EAT");
++            Exports.names[i] = (char *)rva_string(buf, name_rva,0);
++            /* Function RVA is from EAT, not from the array of name RVAs. */
++            Exports.rva[i] = u32_read(buf,rva_to_raw(rva_add(eat,4ULL*ordinal),4));
++            Exports.count++;
++        }
++    }
++    if (!DataDirs.import_rva) return;
++    for (size_t id=0; ; id++) {
++        if (id > 128) pe_fail("unterminated import descriptors");
++        if ((id+1)*20 > DataDirs.import_size) pe_fail("descriptor outside import directory");
++        size_t raw = rva_to_raw(rva_add(DataDirs.import_rva,20ULL*id),20);
++        uint32_t ilt = u32_read(buf,raw), name = u32_read(buf,raw+12);
++        uint32_t iat = u32_read(buf,raw+16);
++        if (!(ilt | name | iat | u32_read(buf,raw+4) | u32_read(buf,raw+8))) break;
++        if (id >= 128) pe_fail("more than 128 imported DLLs (parser limit)");
++        Import_Element *item = &Imports.elements[Imports.count++];
++        item->dllname = (char *)rva_string(buf,name,0);
++        uint32_t table = ilt ? ilt : iat;
++        size_t width = Header.magic == PE32_MAGIC ? 4 : 8;
++        for (size_t i=0; ; i++) {
++            if (i > 255) pe_fail("more than 255 imports per DLL (parser limit)");
++            size_t pos = rva_to_raw(rva_add(table,width*i),width);
++            uint64_t value = width == 4 ? u32_read(buf,pos) : u64_read(buf,pos);
++            if (!value) break;
++            uint64_t flag = width == 4 ? 0x80000000ULL : 0x8000000000000000ULL;
++            if (value & flag) {
++                char ordinal[32];
++                snprintf(ordinal,sizeof ordinal,"#%u",(unsigned)(value & 0xffff));
++                item->names[i] = strdup(ordinal);
++                if (!item->names[i]) pe_fail("allocation failure");
++            } else {
++                if (value > UINT32_MAX) pe_fail("invalid import name RVA");
++                item->names[i] = (char *)rva_string(buf,(uint32_t)value,2);
+             }
+-            printf("\n");
+         }
+-    } else {
+-        printf("[-] Export table not found\n");
+-    }
+-
+-    uint32_t import_raw = rva_to_raw(DataDirs.import_rva);
+-    if (import_raw != 0) { // Import Table
+-        printf("\n[+] Import table found at 0x%X\n", import_raw);
+-        uint32_t current_raw = import_raw;
+-        int id = 0;
+-        while (1) {
+-            Import_Element* imp_elem = &Imports.elements[id++];
+-            uint32_t name_rva = u32_read(buf, current_raw + 12);
+-            uint32_t ilt_rva = u32_read(buf, current_raw);
+-            uint32_t iat_rva = u32_read(buf, current_raw + 16);
+-            if (name_rva == 0 && ilt_rva == 0 && iat_rva == 0) {
+-                break;
+-            }
+-            uint32_t name_raw = rva_to_raw(name_rva);
+-            if (name_raw != 0) {
+-                printf("DLL:\t %s\n", (char*)(buf + name_raw));
+-                imp_elem->dllname = (char*)(buf + name_raw);
+-                Imports.count += 1;
+-            }
+-            uint32_t table_rva = (ilt_rva != 0 ? ilt_rva : iat_rva);
+-            uint32_t ilt_raw = rva_to_raw(table_rva);
+-
+-            if (Header.magic == PE32_MAGIC) {
+-                uint32_t current_ilt = ilt_raw;
+-                int idx = 0;
+-                while (1) {
+-                    uint32_t elem = u32_read(buf, current_ilt);
+-                    if (elem == 0) {
+-                        break;
+-                    }
+-                    if ((elem & 0x80000000) == 0) {
+-                        uint32_t hint_name = rva_to_raw(elem);
+-                        if (hint_name != 0) {
+-                            imp_elem->names[idx] = (char*)(buf + hint_name + 2);
+-                            printf("\t[%d] %s\n", idx++, (char*)(buf + hint_name + 2));
+-                        }
+-                    }
+-                    current_ilt += 4;
+-                }
+-            } else if (Header.magic == PE32P_MAGIC) {
+-                uint32_t current_ilt = ilt_raw;
+-                int idx = 0;
+-                while (1) {
+-                    uint64_t elem = u64_read(buf, current_ilt);
+-                    if (elem == 0) {
+-                        break;
+-                    }
+-                    if ((elem & 0x8000000000000000) == 0) {
+-                        uint32_t hint_name = rva_to_raw((uint32_t)elem);
+-                        if (hint_name != 0) {
+-                            imp_elem->names[idx] = (char*)(buf + hint_name + 2);
+-                            printf("\t[%d] %s\n", idx++, (char*)(buf + hint_name + 2));
+-                        }
+-                    }
+-                    current_ilt += 8;
+-                }
+-            }
+-            current_raw += 20;
+-        }
+-    } else {
+-        printf("[-] Import table not found\n");
+     }
+ }
+--- a/src/headers.c
++++ b/src/headers.c
+@@ -30,7 +30,7 @@
+ 	size_t off = 0;
+ 	while (off < size) {
+ 		int n = read(fd, buf+off, size-off);
+-		if (n<0) {
++		if (n<=0) {
+ 			perror("read");
+ 			close(fd);
+ 			free(buf);
+@@ -86,10 +86,10 @@
+ void pe_header(const unsigned char* buf) {
+ 	uint16_t SizeOfOptionalHeader = u16_read(buf, Header.e_lfanew+20);
+ 	if (SizeOfOptionalHeader > Header.size - (Header.e_lfanew + 24)) {
+-		printf("Malformed OptionalHeader - uncorrect size 0x%X\n", SizeOfOptionalHeader);
++		pe_fail("optional header size");
+ 	}
+ 	Header.sizeofoptheader = SizeOfOptionalHeader;
+-	Header.signature = (char*)&buf[Header.e_lfanew];
++	Header.signature = "PE";
+ 	Header.signature_raw = u32_read(buf, Header.e_lfanew);
+ 	Header.numofsections = u16_read(buf, Header.e_lfanew+6);
+ 	Header.machine = u16_read(buf, Header.e_lfanew + 4);
+@@ -102,6 +102,9 @@
+ 	uint16_t magic = (uint16_t)buf[opt_Base] | ((uint16_t)buf[opt_Base+1] << 8);
+ 	Header.magic = magic;
+ 	Header.optbase = opt_Base;
++    size_t minimum = magic == PE32_MAGIC ? 120 : magic == PE32P_MAGIC ? 136 : 0;
++    if (!minimum || Header.sizeofoptheader < minimum) pe_fail("optional header type or size");
++    pe_bounds(opt_Base, Header.sizeofoptheader);
+ 	Header.subsystem = u16_read(buf, opt_Base + 68);
+ 	Header.sectionalignment = u32_read(buf, opt_Base + 32);
+ 	Header.filealignment = u32_read(buf, opt_Base + 36);
+@@ -153,12 +156,12 @@
+ 		} else {
+ 			printf("Malformed Header magic (not PE32 or PE32+)\n");
+ 		}
+-		DataDirs.export_rva = export_rva;
+-		DataDirs.export_size = export_size;
+-		DataDirs.import_rva = import_rva;
+-		DataDirs.import_size = import_size;
+-		DataDirs.resource_rva = resource_rva;
+-		DataDirs.resource_size = resource_size;
++		DataDirs.export_rva = Header.numofrvaandsizes >= 1 ? export_rva : 0;
++		DataDirs.export_size = Header.numofrvaandsizes >= 1 ? export_size : 0;
++		DataDirs.import_rva = Header.numofrvaandsizes >= 2 ? import_rva : 0;
++		DataDirs.import_size = Header.numofrvaandsizes >= 2 ? import_size : 0;
++		DataDirs.resource_rva = Header.numofrvaandsizes >= 3 ? resource_rva : 0;
++		DataDirs.resource_size = Header.numofrvaandsizes >= 3 ? resource_size : 0;
+ 	}
+ }
+ 
+@@ -166,13 +169,14 @@
+ 	uint32_t table_off = Header.optbase + Header.sizeofoptheader;
+ 	Header.optbase = table_off;
+ 	uint32_t n = Header.numofsections;
+-	if (n > MAX_SECTIONS) {n = MAX_SECTIONS;}
++	if (n > MAX_SECTIONS) pe_fail("more than 96 sections (parser limit)");
+ 	if ((uint64_t)table_off + (uint64_t)n * 40 > Header.size) {
+-		printf("Section table out of bounds\n");
++		pe_fail("section table outside file");
+ 	}
+ 	for (uint32_t i = 0; i < n; ++i) {
+ 		uint32_t offset = table_off + 40*i;
+ 		Section* s = &sections.SectionsList[i];
++		pe_bounds(offset, 40);
+ 		memcpy(s->name, buf+offset, 8);
+ 		s->name[8] = '\0';
+ 		s->virtual_size = u32_read(buf, offset+8);
+@@ -180,6 +184,7 @@
+ 		s->raw_size = u32_read(buf, offset+16);
+ 		s->pointer_to_raw = u32_read(buf, offset+20);
+ 		s->characteristics = u32_read(buf, offset+36);
++		pe_bounds(s->pointer_to_raw, s->raw_size);
+ 		sections.count += 1;
+ 	}	
+ }
+--- a/src/json.c
++++ b/src/json.c
+@@ -24,7 +24,7 @@
+             case '\b': fputs("\\b",  f); break;
+             case '\f': fputs("\\f",  f); break;
+             default:
+-                if (*p < 0x20) fprintf(f, "\\u%04x", *p);
++                if (*p < 0x20 || *p >= 0x80) fprintf(f, "\\u%04x", *p);
+                 else fputc(*p, f);
+         }
+     }
+--- a/src/parser.c
++++ b/src/parser.c
+@@ -66,21 +66,21 @@
+ 	char outBuf_sha256[65];
+ 	char outBuf_md5[33];
+ 
+-	if (buf[0]!='M' || buf[1]!='Z') {
++	if (Header.size < 0x40 || buf[0]!='M' || buf[1]!='Z') {
+ 		printf("Unsupported file format or broken DOS header\n");
+-		return 0;
++		return 2;
+ 	}
+ 	if (Header.size < 0x40) {
+ 		printf("Malformed file size\n");	
+-		return 0;
++		return 2;
+ 	}
+ 	Header.e_lfanew = u32_read(buf, 0x3c);
+ 	if (Header.e_lfanew > Header.size - 24) {
+ 		printf("Malformed e_lfanew\n");
+-		return 0;
++		return 2;
+ 	}
+ 	if (u32_read(buf, Header.e_lfanew) != 0x00004550) {
+-		printf("Malformed PE-signature (not PE)\n");
++		pe_fail("PE signature");
+ 	}
+ 
+ 	Header.optbase = Header.e_lfanew + 24;
+@@ -96,6 +96,7 @@
+ 	int a = 0;
+ 	if (argc == 3) {if (!strcmp(argv[2], "-json")) {a = json_output();}}
+ 	if (a == 1) {printf("Error with opening an output.json\n");}
+-	return 0;
++	free(buf);
++	return a ? 1 : 0;
+ }	
+ 
+--- /dev/null
++++ b/src/safe.c
+@@ -0,0 +1,21 @@
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++#include "pe.h"
++#include "reader.h"
++
++void pe_fail(const char *message) {
++    fprintf(stderr, "Invalid or unsupported PE: %s\n", message);
++    exit(2);
++}
++void pe_bounds(size_t offset, size_t length) {
++    if (offset > Header.size || length > Header.size - offset)
++        pe_fail("read outside file");
++}
++const char *pe_string(const unsigned char *buf, size_t offset) {
++    pe_bounds(offset, 1);
++    const unsigned char *end = memchr(buf + offset, 0, Header.size - offset);
++    if (!end || (size_t)(end - buf - offset) > 4096)
++        pe_fail("invalid or overlong string");
++    return (const char *)(buf + offset);
++}
+--- a/src/serialize.c
++++ b/src/serialize.c
+@@ -87,7 +87,7 @@
+     fputs("[", f);
+     bool first = true;
+     for (size_t i = 0; i < sizeof(FLAGS)/sizeof(FLAGS[0]); ++i) {
+-        if (c & FLAGS[i].bit) {
++        if ((FLAGS[i].bit >= 0x00100000 && FLAGS[i].bit <= 0x00E00000) ? ((c & 0x00F00000) == FLAGS[i].bit) : ((c & FLAGS[i].bit) != 0)) {
+             if (!first) fputs(", ", f);
+             fputc('"', f);
+             fputs(FLAGS[i].name, f);
+@@ -132,72 +132,44 @@
+ }
+ 
+ void sections_to_json(FILE* f) {
+-    fprintf(f, "\"sections\": [");
+-    for (size_t i = 0; i < sections.count; ++i) {
+-        Section* s = &sections.SectionsList[i];
+-        fprintf(f, "\n\t{");
+-        json_kv_str(f, "name", s->name); json_comma(f);
+-        json_kv_hex(f, "rva", s->r_virtual_address); json_comma(f);
+-        json_kv_u32(f, "virtual_size", s->virtual_size); json_comma(f);
+-        json_kv_u32(f, "raw_size", s->raw_size); json_comma(f);
+-        json_kv_hex(f, "raw_offset", s->pointer_to_raw); json_comma(f);
+-        json_key(f, "characteristics");
+-        section_flags_to_json(f, s->characteristics);
+-
+-        if (i != sections.count - 1) {
+-            fprintf(f, "\n\t},");
+-        } else {
+-            fprintf(f, "\n\t}\n\t],\n");
++    fputs("\"sections\": [", f);
++    for (size_t i=0; i<sections.count; i++) {
++        Section *s = &sections.SectionsList[i];
++        if (i) fputs(",",f);
++        fputs("{",f);
++        json_kv_str(f,"name",s->name); json_comma(f);
++        json_kv_hex(f,"rva",s->r_virtual_address); json_comma(f);
++        json_kv_u32(f,"virtual_size",s->virtual_size); json_comma(f);
++        json_kv_u32(f,"raw_size",s->raw_size); json_comma(f);
++        json_kv_hex(f,"raw_offset",s->pointer_to_raw); json_comma(f);
++        json_key(f,"characteristics"); section_flags_to_json(f,s->characteristics);
++        fputs("}",f);
++    }
++    fputs("],\n",f);
++}
++void exports_to_json(FILE* f) {
++    fputs("\"exports\": {",f);
++    json_kv_u32(f,"count",Exports.count); json_comma(f);
++    fputs("\"functions\": [",f);
++    for (size_t i=0; i<Exports.count; i++) {
++        if (i) fputs(",",f);
++        fputs("{",f); json_kv_str(f,"name",Exports.names[i]); json_comma(f);
++        json_kv_hex(f,"rva",Exports.rva[i]); fputs("}",f);
++    }
++    fputs("]},\n",f);
++}
++void imports_to_json(FILE* f) {
++    fputs("\"imports\": [",f);
++    for (size_t i=0; i<Imports.count; i++) {
++        Import_Element *item = &Imports.elements[i];
++        if (i) fputs(",",f);
++        fputs("{",f); json_kv_str(f,"name",item->dllname); json_comma(f);
++        fputs("\"functions\": [",f);
++        for (size_t j=0; j<256 && item->names[j]; j++) {
++            if (j) fputs(",",f);
++            fputs("{",f); json_kv_str(f,"name",item->names[j]); fputs("}",f);
+         }
++        fputs("]}",f);
+     }
++    fputs("]",f);
+ }
+-
+-void exports_to_json(FILE* f) {
+-    if (Exports.count != 0) {
+-        fprintf(f, "\"exports\": {");
+-        json_kv_u32(f, "count", Exports.count); json_comma(f);
+-        fprintf(f, "\n\t\"functions\": [");
+-        for (size_t i = 0; i < Exports.count; ++i) {
+-            fprintf(f, "\n\t{");
+-            json_kv_str(f, "name", Exports.names[i]); json_comma(f);
+-            json_kv_hex(f, "rva", Exports.rva[i]);
+-            if (i != Exports.count - 1) {
+-                fprintf(f, "\n\t},");
+-            } else {
+-                fprintf(f, "\n\t}\n\t]");
+-            }
+-        }
+-        fprintf(f, "\n\t},\n");
+-    }
+-}
+-
+-void imports_to_json(FILE* f) {
+-    if (Imports.count != 0) {
+-        fprintf(f, "\"imports\": [");
+-        for (size_t i = 0; i < Imports.count; ++i) {
+-            Import_Element* imp_elem = &Imports.elements[i];
+-            fprintf(f, "\n\t{");
+-            json_kv_str(f, "name", imp_elem->dllname); json_comma(f);
+-            fprintf(f, "\n\t\"functions\": [");
+-            int idx = 0;
+-            if (imp_elem->names[idx] == 0) {
+-                fprintf(f, "]");
+-            } else {
+-                while (imp_elem->names[idx] != 0) {
+-                    fprintf(f, "\n\t{");
+-                    json_kv_str(f, "name", imp_elem->names[idx++]);
+-                    if (imp_elem->names[idx] != 0) {
+-                        fprintf(f, "\n\t},");
+-                    } else {
+-                        fprintf(f, "\n\t}\n\t]");
+-                    }
+-                }
+-                if (i == Imports.count - 1) {
+-                    fprintf(f, "\n\t}\n\t]");
+-                } else {
+-                    fprintf(f, "\n\t},\n\t");
+-                }
+-            }
+-        }
+-    }
+-}

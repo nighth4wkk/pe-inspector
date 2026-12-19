@@ -1,0 +1,57 @@
+services:
+  api:
+    build:
+      context: .
+      target: api
+    restart: unless-stopped
+    init: true
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,size=128m,mode=1777
+    networks: [backend]
+    mem_limit: 512m
+    cpus: 1.0
+    pids_limit: 48
+    ulimits:
+      core: 0
+      nofile:
+        soft: 256
+        hard: 256
+    healthcheck:
+      test: [CMD, python, -c, "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/health', timeout=2).read()"]
+      interval: 15s
+      timeout: 3s
+      retries: 3
+      start_period: 10s
+    logging:
+      driver: json-file
+      options: {max-size: 10m, max-file: '3'}
+  web:
+    build:
+      context: .
+      target: web
+    restart: unless-stopped
+    init: true
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,size=96m,mode=1777
+    ports:
+      - '${HOST_BIND:-127.0.0.1}:${WEB_PORT:-8080}:8080'
+    networks: [frontend, backend]
+    depends_on:
+      api:
+        condition: service_healthy
+    mem_limit: 192m
+    cpus: 0.5
+    pids_limit: 24
+    logging:
+      driver: json-file
+      options: {max-size: 10m, max-file: '3'}
+networks:
+  frontend: {}
+  backend:
+    internal: true

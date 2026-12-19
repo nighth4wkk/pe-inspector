@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="theme-color" content="#0c1117">
+  <title>PE Inspector — структура исполняемого файла</title>
+  <meta name="description" content="Статический разбор PE32 и PE32+: заголовки, секции, импорты, экспорты и хеши. На базе PE-Parser от nighth4wkk.">
+  <link rel="stylesheet" href="/styles.css">
+  <script src="/app.js" defer></script>
+</head>
+<body>
+  <a class="skip" href="#workspace">К анализу файла</a>
+  <aside class="rail" aria-label="О проекте">
+    <a class="brand" href="/" aria-label="PE Inspector, главная"><span class="brand-icon">PE<span>↗</span></span><span>PE Inspector<small>BINARY EXPLORER</small></span></a>
+    <div class="rail-label">РАБОЧАЯ ОБЛАСТЬ</div>
+    <a class="rail-current" href="#workspace"><span>▦</span> Анализ файла <span class="tiny-dot"></span></a>
+    <div class="rail-note"><span class="note-icon">{ }</span><strong>Загляните внутрь.</strong><p>От сигнатуры MZ до таблицы импортов — структура файла в одном месте.</p></div>
+    <div class="rail-bottom"><span class="mono">ENGINE / C + OpenSSL</span><a href="https://github.com/nighth4wkk/PE-Parser" target="_blank" rel="noopener noreferrer">nighth4wkk / PE-Parser ↗</a><p>Статический анализ. Без запуска EXE.</p></div>
+  </aside>
+  <main id="workspace">
+    <header class="topbar"><span>Workspace <span class="muted">/</span> <strong>PE analysis</strong></span><span class="engine"><i></i> PE32 & PE32+</span></header>
+    <div class="content">
+      <div class="page-heading"><div><p class="eyebrow">PORTABLE EXECUTABLE · INSPECTOR</p><h1>У каждого файла<br>есть структура.</h1><p class="lead">Загрузите EXE и исследуйте его заголовки,<br class="desktop"> секции и зависимости.</p></div><div class="header-code" aria-hidden="true"><span>00000000</span> <b>4D 5A</b> 90 00 03 00 00 00<br><span>00000008</span> 04 00 00 00 FF FF 00 00<br><span>00000010</span> B8 00 00 00 00 00 00 00<br><span>00000018</span> 40 00 00 00 00 00 00 00<div class="code-label">MZ <span>→</span> PE <span>→</span> JSON</div></div></div>
+      <section class="upload-panel" aria-label="Загрузка EXE">
+        <input id="file-input" type="file" accept=".exe" class="sr-only">
+        <label class="drop-zone" id="drop-zone" for="file-input"><span class="upload-icon" aria-hidden="true">↑</span><span><strong id="upload-title">Перетащите сюда EXE-файл</strong><small id="upload-description">или нажмите, чтобы выбрать · до 20 МиБ</small></span><span class="choose">Выбрать файл ↗</span></label>
+        <div class="upload-footer"><span>Файл удаляется после анализа.</span><button type="button" id="demo" class="text-button">Попробовать на тестовом PE <span>→</span></button></div>
+      </section>
+      <div id="file-action" class="file-action" hidden><span class="file-symbol">EXE</span><div><strong id="filename"></strong><small id="filesize"></small></div><button id="analyze" class="primary" type="button">Разобрать файл →</button><button id="cancel" type="button" class="secondary" hidden>Отменить</button></div>
+      <div class="status-box" id="status-box" hidden><div id="progress-track"><div id="progress"></div></div><p id="status" role="status" aria-live="polite"></p></div>
+      <div id="error" class="error" role="alert" hidden></div>
+      <section id="empty" class="empty-state"><div class="section-line"><span>01 / ПОД КАПОТОМ</span><span class="mono">READY TO INSPECT</span></div><div class="features"><article><span class="feature-number">0x01</span><h2>Заголовки и хеши</h2><p>Архитектура, точка входа,<br>Image Base, MD5 и SHA-256.</p></article><article><span class="feature-number">0x02</span><h2>Карта секций</h2><p>RVA, размеры, смещения<br>и характеристики каждой секции.</p></article><article><span class="feature-number">0x03</span><h2>Связи и символы</h2><p>Импортируемые DLL, функции<br>и именованные экспорты.</p></article></div><p class="disclaimer">Разбор PE показывает устройство файла. Он не определяет, безопасен ли файл.</p></section>
+      <section id="results" aria-label="Результат анализа" hidden>
+        <div class="result-heading"><div><p class="eyebrow">АНАЛИЗ ЗАВЕРШЁН</p><h2 id="result-name"></h2><p id="result-subtitle" class="muted mono"></p></div><button class="secondary" id="download" type="button">↓ Скачать JSON</button></div>
+        <div id="stats" class="stats"></div>
+        <div id="tabs" class="tabs" role="tablist" aria-label="Разделы отчёта"></div>
+        <div class="result-tools"><label id="filter-label" for="filter">Поиск в таблице</label><input id="filter" type="search" placeholder="Название, DLL, RVA…" autocomplete="off"><span id="row-count" class="muted mono"></span></div>
+        <div id="tab-panel" role="tabpanel" tabindex="0"></div>
+        <div id="pagination" class="pagination" hidden><button id="prev" type="button" class="secondary">← Назад</button><span id="page-number" class="mono"></span><button id="next" type="button" class="secondary">Далее →</button></div>
+      </section>
+      <footer class="footer">PE Inspector</footer>
+    </div>
+  </main>
+</body>
+</html>
