@@ -2,6 +2,9 @@
 
 Inspect Windows `.exe` files in your browser. PE Inspector uses [PE-Parser](https://github.com/nighth4wkk/PE-Parser), a C parser, to read PE32 and PE32+ files without executing them.
 
+This is an AI-assisted project based on a PE parser I wrote in C.
+
+
 ![PE Inspector showing the overview of a sample PE32+ executable](docs/pe-inspector.png)
 
 ## What you can inspect
